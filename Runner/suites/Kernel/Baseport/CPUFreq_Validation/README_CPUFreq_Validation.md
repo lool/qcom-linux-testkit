@@ -41,6 +41,11 @@ to stdout. The LAVA result remains next to run.sh as CPUFreq_Validation.res. Bot
 from Runner and direct suite-directory execution are supported. Base utilities
 sh, cat, grep, awk, date, mkdir and mktemp must come from the image.
 
+Each policy failure is diagnosed in its validation.log and on stdout: the
+policy and attribute of a rejected write, a failed readback or a readback
+mismatch with the requested and readback values, the requested and observed
+frequencies, or the CPU, request and exit status of a failed workload.
+
 CPUFREQ_SYS_CPU_ROOT (default /sys/devices/system/cpu) and CPUFREQ_DT_ROOT
 (default the runtime devicetree) override the inspected trees. They exist for
 tests/cpufreq_runners.sh, which runs both CPUFreq suites against fake sysfs and
