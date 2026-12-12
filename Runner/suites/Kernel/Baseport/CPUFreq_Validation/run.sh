@@ -87,11 +87,27 @@ for policy_dir in "$(cpufreq_cpu_root)"/cpufreq/policy*; do
             ;;
     esac
 done
-if [ "$policy_count" -eq 0 ] && dt_cpu=$(cpufreq_dt_expected_cpu); then
-    # CPUs declare DVFS but no policy exists: the cpufreq driver is missing,
-    # e.g. not enabled in the kernel config, or failed to probe.
-    test_result_record FAIL "No CPUFreq policy registered, but devicetree ${dt_cpu%% *} declares DVFS (${dt_cpu#* }), cpufreq driver missing or not probed"
-elif [ "$TEST_RESULT_PASS_COUNT" -eq 0 ] && [ "$TEST_RESULT_FAIL_COUNT" -eq 0 ]; then
+if [ "$policy_count" -eq 0 ]; then
+    if dt_cpu=$(cpufreq_dt_expected_cpu); then
+        # CPUs declare DVFS but no policy exists: the cpufreq driver is missing,
+        # e.g. not enabled in the kernel config, or failed to probe.
+        test_result_record FAIL "No CPUFreq policy registered, but devicetree ${dt_cpu%% *} declares DVFS (${dt_cpu#* }), cpufreq driver missing or not probed"
+    fi
+else
+    # Some policies exist, but another DVFS domain may lack one.
+    uncovered=$(cpufreq_uncovered_dvfs_cpus)
+    while read -r uncovered_cpu uncovered_state uncovered_node uncovered_prop; do
+        [ -n "$uncovered_cpu" ] || continue
+        if [ "$uncovered_state" = online ]; then
+            test_result_record FAIL "$uncovered_cpu is online and devicetree $uncovered_node declares DVFS ($uncovered_prop), but no CPUFreq policy covers it"
+        else
+            log_info "$uncovered_cpu is offline, devicetree $uncovered_node declares DVFS ($uncovered_prop) but no CPUFreq policy covers it, not checked"
+        fi
+    done <<EOF
+$uncovered
+EOF
+fi
+if [ "$TEST_RESULT_PASS_COUNT" -eq 0 ] && [ "$TEST_RESULT_FAIL_COUNT" -eq 0 ]; then
     test_result_record SKIP "No exercisable CPUFreq policy, image must expose writable cpufreq controls"
 fi
 test_result_finish
