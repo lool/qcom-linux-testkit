@@ -67,7 +67,7 @@ parse_args "$@"
 OUT_DIR=$(test_create_run_directory "$PWD/results/$TESTNAME") || test_result_finish FAIL "Cannot create evidence directory in $PWD"
 log_info "CPUFreq evidence: $OUT_DIR"
 policy_count=0
-for policy_dir in /sys/devices/system/cpu/cpufreq/policy*; do
+for policy_dir in "$(cpufreq_cpu_root)"/cpufreq/policy*; do
     [ -d "$policy_dir" ] || continue
     policy_count=$((policy_count + 1))
     policy_name=${policy_dir##*/}
