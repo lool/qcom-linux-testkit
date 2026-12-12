@@ -25,8 +25,11 @@ devicetree CPU node declares DVFS (operating-points-v2, operating-points,
 qcom,freq-domain, performance-domains or a "perf" power domain) is FAIL: the
 CPUFreq driver is missing from the kernel or failed to probe. As in the
 kernel CPU node iterator, CPU nodes with status "disabled" are considered and
-only "fail" or "fail-*" ones are ignored. Root or equivalent sysfs write
-access is required.
+only "fail" or "fail-*" ones are ignored. When some policies exist, an online
+CPU whose devicetree node (cpuN/of_node) declares DVFS but which belongs to no
+policy is FAIL too, as one DVFS domain lacks CPUFreq support. Offline CPUs in
+that situation are only logged, as the kernel creates policies when CPUs come
+online. Root or equivalent sysfs write access is required.
 
 This suite validates policy controls. Use Freq_Scaling for pinned workload coverage.
 

@@ -228,6 +228,17 @@ setup_no_policy_disabled_cpu() {
     dt_cpu cpu@0 && dt_cpu cpu@100 operating-points-v2 "" status disabled && sys_cpus 0 0 cpu@0
 }
 
+# One DVFS domain without a policy.
+setup_uncovered_online() {
+    dt_cpu cpu@0 operating-points-v2 && dt_cpu cpu@100 operating-points-v2 &&
+        dt_cpu cpu@200 power-domain-names "psci,perf" &&
+        sys_cpus 0-2 0 cpu@0 1 cpu@100 2 cpu@200 && policy policy0 "0 1" userspace
+}
+setup_uncovered_offline() {
+    dt_cpu cpu@0 operating-points-v2 && dt_cpu cpu@100 operating-points-v2 &&
+        sys_cpus 0 0 cpu@0 1 cpu@100 && policy policy0 0 userspace
+}
+
 # Operation-specific diagnostics.
 setup_readback_mismatch() {
     setup_healthy_userspace || return 1
@@ -270,6 +281,10 @@ run_case no_policy_numbered_nodes FAIL FAIL setup_no_policy_numbered_nodes \
     "devicetree cpu1@100 declares DVFS (power-domain-names perf)"
 run_case no_policy_disabled_cpu FAIL FAIL setup_no_policy_disabled_cpu \
     "devicetree cpu@100 declares DVFS (operating-points-v2)"
+
+run_case uncovered_online FAIL FAIL setup_uncovered_online \
+    "cpu2 is online and devicetree cpu@200 declares DVFS (power-domain-names perf), but no CPUFreq policy covers it"
+run_case uncovered_offline PASS PASS setup_uncovered_offline
 
 run_case readback_mismatch FAIL FAIL setup_readback_mismatch \
     "policy:policy0 scaling_setspeed: readback mismatch, requested=300000 readback="
