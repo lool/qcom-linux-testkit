@@ -228,7 +228,7 @@ setup_no_policy_disabled_cpu() {
     dt_cpu cpu@0 && dt_cpu cpu@100 operating-points-v2 "" status disabled && sys_cpus 0 0 cpu@0
 }
 
-# Failing policy operations.
+# Operation-specific diagnostics.
 setup_readback_mismatch() {
     setup_healthy_userspace || return 1
     rm "$CASE_DIR/cpu/cpufreq/policy0/scaling_setspeed" "$CASE_DIR/cpu/cpufreq/policy0/scaling_cur_freq" &&
@@ -271,14 +271,17 @@ run_case no_policy_numbered_nodes FAIL FAIL setup_no_policy_numbered_nodes \
 run_case no_policy_disabled_cpu FAIL FAIL setup_no_policy_disabled_cpu \
     "devicetree cpu@100 declares DVFS (operating-points-v2)"
 
-run_case readback_mismatch FAIL FAIL setup_readback_mismatch
+run_case readback_mismatch FAIL FAIL setup_readback_mismatch \
+    "policy:policy0 scaling_setspeed: readback mismatch, requested=300000 readback="
 if [ -c /dev/full ]; then
-    run_case write_rejected FAIL FAIL setup_write_rejected
+    run_case write_rejected FAIL FAIL setup_write_rejected \
+        "policy:policy0 scaling_setspeed: write of requested=300000 rejected:"
 fi
 run_case frequency_not_observed FAIL FAIL setup_frequency_not_observed \
     "policy:requested_kHz=600000 observed_kHz=300000"
 FAKE_TASKSET_FAIL_SLEEP=1
-run_case workload_failed PASS FAIL setup_healthy_userspace
+run_case workload_failed PASS FAIL setup_healthy_userspace \
+    "policy:policy0: 2s workload pinned to CPU0 failed with exit status 1 (requested_kHz=300000)"
 
 echo "$((cases_run - cases_failed))/$cases_run cases passed"
 [ "$cases_failed" -eq 0 ]

@@ -5786,10 +5786,25 @@ cpufreq_dt_expected_cpu() {
 }
 
 # cpufreq_write <attribute-path> <value>
-# Write and verify a control. No stdout, return 1 on rejection/readback mismatch.
+# Write and verify a control. No stdout. On rejection, unreadable readback or
+# readback mismatch, print the policy, attribute, requested and readback values
+# to stderr and return 1.
 cpufreq_write() {
-    printf '%s\n' "$2" >"$1" || return 1
-    [ "$(cat "$1")" = "$2" ]
+    cw_policy=${1%/*}
+    cw_policy=${cw_policy##*/}
+    cw_attr=${1##*/}
+    if ! cw_err=$( { printf '%s\n' "$2" >"$1"; } 2>&1 ); then
+        echo "$cw_policy $cw_attr: write of requested=$2 rejected: ${cw_err:-no error message}" >&2
+        return 1
+    fi
+    if ! cw_seen=$(cat "$1" 2>&1); then
+        echo "$cw_policy $cw_attr: readback after write of requested=$2 failed: ${cw_seen:-no error message}" >&2
+        return 1
+    fi
+    if [ "$cw_seen" != "$2" ]; then
+        echo "$cw_policy $cw_attr: readback mismatch, requested=$2 readback=$cw_seen" >&2
+        return 1
+    fi
 }
 
 # cpufreq_set_limits <policy> <min-kHz> <max-kHz>
@@ -5819,37 +5834,90 @@ cpufreq_restore_policy() {
     return "$cpufreq_restore_rc"
 }
 
+# cpufreq_run_workload <context>
+# Run the pinned workload of cpufreq_validate_policy. Log the CPU, context and
+# exit status on failure and return 1.
+cpufreq_run_workload() {
+    run_pinned_cpu_workload "$cpufreq_cpu" 2 && return 0
+    crw_rc=$?
+    echo "${cpufreq_policy##*/}: 2s workload pinned to CPU$cpufreq_cpu failed with exit status $crw_rc ($1)"
+    return 1
+}
+
+# cpufreq_read_cur_freq <context>
+# Print scaling_cur_freq of the validated policy. Log the value and context
+# when unreadable or malformed and return 1.
+cpufreq_read_cur_freq() {
+    if ! crcf_seen=$(cat "$cpufreq_policy/scaling_cur_freq" 2>&1); then
+        echo "${cpufreq_policy##*/} scaling_cur_freq: read failed ($1): $crcf_seen" >&2
+        return 1
+    fi
+    if ! is_unsigned_number "$crcf_seen"; then
+        echo "${cpufreq_policy##*/} scaling_cur_freq: malformed value '$crcf_seen' ($1)" >&2
+        return 1
+    fi
+    printf '%s\n' "$crcf_seen"
+}
+
 # cpufreq_validate_policy <policy-path> <evidence-directory> [controls|load]
-# Exercise supported controls within original limits. Logs go to stdout.
+# Exercise supported controls within original limits. Logs go to stdout,
+# failure diagnostics name the policy, attribute and values involved.
 # Restore on exit/signals. Return 0/1/4 = PASS/FAIL/SKIP.
 cpufreq_validate_policy() (
     cpufreq_policy=$1
     cpufreq_evidence=$2
     cpufreq_mode=${3:-controls}
+    cpufreq_name=${cpufreq_policy##*/}
     case "$cpufreq_mode" in
         controls|load)
             ;;
         *)
+            echo "Unsupported validation mode: $cpufreq_mode"
             exit 1
             ;;
     esac
-    cpufreq_cpu=$(cpufreq_policy_cpu "$cpufreq_policy") || exit $?
+    cpufreq_cpu=$(cpufreq_policy_cpu "$cpufreq_policy")
+    cpufreq_cpu_rc=$?
+    case "$cpufreq_cpu_rc" in
+        0)
+            ;;
+        4)
+            echo "$cpufreq_name has no online CPU"
+            exit 4
+            ;;
+        *)
+            echo "$cpufreq_name: malformed CPU membership or online CPU list"
+            exit "$cpufreq_cpu_rc"
+            ;;
+    esac
     echo "policy=$cpufreq_policy online_cpu=$cpufreq_cpu mode=$cpufreq_mode"
     if [ "$cpufreq_mode" = load ]; then
-        command -v taskset >/dev/null 2>&1 || exit 4
+        if ! command -v taskset >/dev/null 2>&1; then
+            echo "taskset is required for load mode"
+            exit 4
+        fi
         # Choose any schedulable member, not necessarily the first online CPU.
         cpufreq_cpu=""
-        cpufreq_members=$(cat "$cpufreq_policy/affected_cpus" 2>/dev/null || cat "$cpufreq_policy/related_cpus") || exit 1
+        if ! cpufreq_members=$(cat "$cpufreq_policy/affected_cpus" 2>/dev/null || cat "$cpufreq_policy/related_cpus"); then
+            echo "$cpufreq_name: unreadable affected_cpus and related_cpus"
+            exit 1
+        fi
         cpufreq_online=$(cpufreq_online_cpus)
         for cpufreq_member in $cpufreq_members; do
-            is_unsigned_number "$cpufreq_member" || exit 1
+            if ! is_unsigned_number "$cpufreq_member"; then
+                echo "$cpufreq_name: malformed CPU member '$cpufreq_member'"
+                exit 1
+            fi
             printf '%s\n' "$cpufreq_online" | grep -qx "$cpufreq_member" || continue
             if cpu_is_schedulable "$cpufreq_member"; then
                 cpufreq_cpu="$cpufreq_member"
                 break
             fi
         done
-        [ -n "$cpufreq_cpu" ] || exit 4
+        if [ -z "$cpufreq_cpu" ]; then
+            echo "$cpufreq_name has no schedulable online CPU"
+            exit 4
+        fi
     fi
     cpufreq_changed=0
     cpufreq_rc=0
@@ -5860,7 +5928,10 @@ cpufreq_validate_policy() (
             echo "Missing readable policy attribute $cpufreq_policy/$cpufreq_attr"
             exit 1
         fi
-        cat "$cpufreq_policy/$cpufreq_attr" >"$cpufreq_evidence/$cpufreq_attr" || exit 1
+        if ! cat "$cpufreq_policy/$cpufreq_attr" >"$cpufreq_evidence/$cpufreq_attr"; then
+            echo "$cpufreq_name $cpufreq_attr: snapshot to $cpufreq_evidence failed"
+            exit 1
+        fi
     done
     cpufreq_min=$(cat "$cpufreq_evidence/scaling_min_freq")
     cpufreq_max=$(cat "$cpufreq_evidence/scaling_max_freq")
@@ -5869,12 +5940,15 @@ cpufreq_validate_policy() (
     if ! is_unsigned_number "$cpufreq_min" || ! is_unsigned_number "$cpufreq_max" ||
        [ "$cpufreq_min" -eq 0 ] || [ "$cpufreq_min" -gt "$cpufreq_max" ] ||
        [ -z "$cpufreq_governor" ] || [ -z "$cpufreq_governors" ]; then
-        echo "Malformed policy snapshot at $cpufreq_policy"
+        echo "Malformed policy snapshot at $cpufreq_policy: scaling_min_freq=$cpufreq_min scaling_max_freq=$cpufreq_max scaling_governor=$cpufreq_governor scaling_available_governors=$cpufreq_governors"
         exit 1
     fi
     if [ "$cpufreq_governor" = userspace ]; then
-        cpufreq_request=$(cat "$cpufreq_policy/scaling_setspeed") || exit 1
-        is_unsigned_number "$cpufreq_request" || exit 1
+        if ! cpufreq_request=$(cat "$cpufreq_policy/scaling_setspeed") ||
+           ! is_unsigned_number "$cpufreq_request"; then
+            echo "$cpufreq_name scaling_setspeed: unreadable or malformed initial request '$cpufreq_request'"
+            exit 1
+        fi
     fi
     trap 'cpufreq_rc=$?
         trap - 0
@@ -5890,7 +5964,10 @@ cpufreq_validate_policy() (
             if [ -n "$cpufreq_freqs" ]; then
                 cpufreq_selected=""
                 for cpufreq_freq in $cpufreq_freqs; do
-                    is_unsigned_number "$cpufreq_freq" && [ "$cpufreq_freq" -gt 0 ] || exit 1
+                    if ! is_unsigned_number "$cpufreq_freq" || [ "$cpufreq_freq" -eq 0 ]; then
+                        echo "$cpufreq_name scaling_available_frequencies: malformed entry '$cpufreq_freq'"
+                        exit 1
+                    fi
                     [ "$cpufreq_freq" -ge "$cpufreq_min" ] || continue
                     [ "$cpufreq_freq" -le "$cpufreq_max" ] || continue
                     case " $cpufreq_selected " in
@@ -5900,19 +5977,24 @@ cpufreq_validate_policy() (
                     esac
                     cpufreq_selected="${cpufreq_selected:+$cpufreq_selected }$cpufreq_freq"
                 done
-                [ -n "$cpufreq_selected" ] || exit 4
+                if [ -z "$cpufreq_selected" ]; then
+                    echo "$cpufreq_name: no available frequency within original limits $cpufreq_min-$cpufreq_max kHz"
+                    exit 4
+                fi
                 cpufreq_changed=1
                 cpufreq_write "$cpufreq_policy/scaling_governor" userspace || exit 1
                 for cpufreq_freq in $cpufreq_selected; do
-                    cpufreq_set_limits "$cpufreq_policy" "$cpufreq_freq" "$cpufreq_freq" || exit 1
+                    if ! cpufreq_set_limits "$cpufreq_policy" "$cpufreq_freq" "$cpufreq_freq"; then
+                        echo "$cpufreq_name: failed to pin limits to requested_kHz=$cpufreq_freq"
+                        exit 1
+                    fi
                     cpufreq_write "$cpufreq_policy/scaling_setspeed" "$cpufreq_freq" || exit 1
                     if [ "$cpufreq_mode" = load ]; then
-                        run_pinned_cpu_workload "$cpufreq_cpu" 2 || exit 1
+                        cpufreq_run_workload "requested_kHz=$cpufreq_freq" || exit 1
                     fi
                     cpufreq_attempt=0
                     while [ "$cpufreq_attempt" -lt 5 ]; do
-                        cpufreq_seen=$(cat "$cpufreq_policy/scaling_cur_freq") || exit 1
-                        is_unsigned_number "$cpufreq_seen" || exit 1
+                        cpufreq_seen=$(cpufreq_read_cur_freq "requested_kHz=$cpufreq_freq") || exit 1
                         # Some drivers report measured rather than requested frequency.
                         if [ "$cpufreq_seen" -ge "$((cpufreq_freq * 95 / 100))" ] &&
                            [ "$cpufreq_seen" -le "$((cpufreq_freq * 105 / 100))" ]; then
@@ -5941,14 +6023,19 @@ cpufreq_validate_policy() (
         cpufreq_changed=1
         cpufreq_write "$cpufreq_policy/scaling_governor" "$cpufreq_target" || exit 1
         if [ "$cpufreq_mode" = load ]; then
-            run_pinned_cpu_workload "$cpufreq_cpu" 2 || exit 1
-            cpufreq_seen=$(cat "$cpufreq_policy/scaling_cur_freq") || exit 1
-            is_unsigned_number "$cpufreq_seen" || exit 1
-            [ "$cpufreq_seen" -gt 0 ] || exit 1
+            cpufreq_run_workload "governor=$cpufreq_target" || exit 1
+            cpufreq_seen=$(cpufreq_read_cur_freq "governor=$cpufreq_target") || exit 1
+            if [ "$cpufreq_seen" -eq 0 ]; then
+                echo "$cpufreq_name scaling_cur_freq: zero frequency under governor=$cpufreq_target"
+                exit 1
+            fi
             echo "Governor workload observed_kHz=$cpufreq_seen, exact transition coverage is unavailable"
         fi
         echo "Governor transition validated: $cpufreq_governor -> $cpufreq_target"
         cpufreq_exercised=$((cpufreq_exercised + 1))
     done
-    [ "$cpufreq_exercised" -gt 0 ] || exit 4
+    if [ "$cpufreq_exercised" -eq 0 ]; then
+        echo "$cpufreq_name: no alternative governor to exercise"
+        exit 4
+    fi
 )
