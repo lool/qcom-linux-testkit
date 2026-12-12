@@ -5742,16 +5742,42 @@ cpufreq_policy_cpu() (
     exit 4
 )
 
+# cpufreq_dt_node_dvfs <cpu-node-directory>
+# Print the DVFS declaration of a devicetree CPU node: an OPP table, a
+# Qualcomm frequency domain, a performance domain or a "perf" power domain
+# (e.g. SCMI performance domains). Like the kernel's of_get_next_cpu_node(),
+# only nodes with a "fail" or "fail-*" status are ignored; "disabled" CPUs may
+# be brought up later and still count. Read-only. Return 1 when the node
+# declares no DVFS or is failed.
+cpufreq_dt_node_dvfs() {
+    cdnd_node="$1"
+    case "$(dt_property_text "$cdnd_node" status 2>/dev/null)" in
+        fail|fail-*)
+            return 1
+            ;;
+    esac
+    for cdnd_prop in operating-points-v2 operating-points qcom,freq-domain performance-domains; do
+        if dt_node_has_property "$cdnd_node" "$cdnd_prop"; then
+            printf '%s\n' "$cdnd_prop"
+            return 0
+        fi
+    done
+    cdnd_pd_names=$(dt_property_text "$cdnd_node" power-domain-names 2>/dev/null) || return 1
+    case " $cdnd_pd_names " in
+        *" perf "*)
+            printf '%s\n' "power-domain-names perf"
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 # cpufreq_dt_expected_cpu
-# Print the first devicetree CPU node declaring DVFS and the property found:
-# an OPP table, a Qualcomm frequency domain, a performance domain or a "perf"
-# power domain (e.g. SCMI performance domains). Such a CPU should have a
-# CPUFreq policy. CPU nodes are matched by device_type, whatever their node
-# name (cpu@0, cpu0@0...). Like the kernel's of_get_next_cpu_node(), only CPU
-# nodes with a "fail" or "fail-*" status are excluded; "disabled" CPUs may be
-# brought up later and still count. The devicetree root is CPUFREQ_DT_ROOT when
-# set, else the runtime one. Read-only. Return 0 when found, 1 otherwise,
-# including on non-devicetree systems.
+# Print the first devicetree CPU node declaring DVFS (see cpufreq_dt_node_dvfs)
+# and the property found. Such a CPU should have a CPUFreq policy. CPU nodes are
+# matched by device_type, whatever their node name (cpu@0, cpu0@0...). The
+# devicetree root is CPUFREQ_DT_ROOT when set, else the runtime one. Read-only.
+# Return 0 when found, 1 otherwise, including on non-devicetree systems.
 cpufreq_dt_expected_cpu() {
     if [ -n "${CPUFREQ_DT_ROOT:-}" ]; then
         cdec_root="$CPUFREQ_DT_ROOT"
@@ -5763,26 +5789,49 @@ cpufreq_dt_expected_cpu() {
         [ -r "$cdec_type_file" ] || continue
         cdec_node=${cdec_type_file%/*}
         [ "$(dt_property_text "$cdec_node" device_type 2>/dev/null)" = cpu ] || continue
-        case "$(dt_property_text "$cdec_node" status 2>/dev/null)" in
-            fail|fail-*)
+        cdec_prop=$(cpufreq_dt_node_dvfs "$cdec_node") || continue
+        printf '%s %s\n' "${cdec_node##*/}" "$cdec_prop"
+        return 0
+    done
+    return 1
+}
+
+# cpufreq_uncovered_dvfs_cpus
+# Print "cpuN <online|offline> <dt-node> <property>" for each CPU whose
+# devicetree node (cpuN/of_node) declares DVFS but which is in no CPUFreq
+# policy's related_cpus. Policies are only created for CPUs that came online,
+# so callers should keep offline CPUs distinct from online ones. CPUs without
+# devicetree node, e.g. on ACPI systems, are ignored. Read-only. Return 0 when
+# at least one CPU is printed, 1 otherwise.
+cpufreq_uncovered_dvfs_cpus() {
+    cudc_root=$(cpufreq_cpu_root)
+    cudc_covered=""
+    for cudc_policy in "$cudc_root"/cpufreq/policy*; do
+        [ -r "$cudc_policy/related_cpus" ] || continue
+        cudc_covered="$cudc_covered $(cat "$cudc_policy/related_cpus")"
+    done
+    cudc_online=$(cpufreq_online_cpus)
+    cudc_found=1
+    for cudc_dir in "$cudc_root"/cpu[0-9]*; do
+        [ -d "$cudc_dir/of_node" ] || continue
+        cudc_cpu=${cudc_dir##*/cpu}
+        is_unsigned_number "$cudc_cpu" || continue
+        case " $cudc_covered " in
+            *" $cudc_cpu "*)
                 continue
                 ;;
         esac
-        for cdec_prop in operating-points-v2 operating-points qcom,freq-domain performance-domains; do
-            if dt_node_has_property "$cdec_node" "$cdec_prop"; then
-                printf '%s %s\n' "${cdec_node##*/}" "$cdec_prop"
-                return 0
-            fi
-        done
-        cdec_pd_names=$(dt_property_text "$cdec_node" power-domain-names 2>/dev/null) || continue
-        case " $cdec_pd_names " in
-            *" perf "*)
-                printf '%s %s\n' "${cdec_node##*/}" "power-domain-names perf"
-                return 0
-                ;;
-        esac
+        cudc_prop=$(cpufreq_dt_node_dvfs "$cudc_dir/of_node") || continue
+        cudc_node=$(readlink -f "$cudc_dir/of_node" 2>/dev/null) || cudc_node="$cudc_dir/of_node"
+        if printf '%s\n' "$cudc_online" | grep -qx "$cudc_cpu"; then
+            cudc_state=online
+        else
+            cudc_state=offline
+        fi
+        printf 'cpu%s %s %s %s\n' "$cudc_cpu" "$cudc_state" "${cudc_node##*/}" "$cudc_prop"
+        cudc_found=0
     done
-    return 1
+    return "$cudc_found"
 }
 
 # cpufreq_write <attribute-path> <value>
